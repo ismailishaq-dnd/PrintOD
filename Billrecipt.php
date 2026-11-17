@@ -421,7 +421,7 @@ foreach ($printers as $printerConfig) {
                 $printer->text(sprintf("%-38s %9s\n", 'Coupon Code ( '.($order->coupon_code ?? '').' ):', ''));
             }
             if ($manualDiscount > 0) {
-                $printer->text(sprintf("%-38s %9.2f\n", 'Manual Discount:', $manualDiscount));
+                $printer->text(sprintf("%-38s %9.2f\n", 'Discount:', $manualDiscount));
             }
             $printer->setEmphasis(true);
             $printer->text(sprintf("%-38s %9.2f\n", 'Net Total:', $net));
