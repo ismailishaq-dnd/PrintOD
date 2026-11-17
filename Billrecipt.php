@@ -395,8 +395,8 @@ foreach ($printers as $printerConfig) {
             $discount = (float) ($order->discount ?? 0);
             $manualDiscount = (float) ($order->manual_discount ?? 0);
             $posCharges = (float) ($order->pos_charge ?? 0);
-            $deliveryOrders = (float) ($order->delivery_charge ?? 0);
-            $net = $order->final_amount ?? ($totalBeforeTax + $gst - ($discount + $manualDiscount));
+            $deliveryOrders = (float) ($order->delivery_charges ?? $order->delivery_charge ?? 0);
+            $net = $order->final_amount ?? ($totalBeforeTax + $gst + $posCharges + $deliveryOrders - ($discount + $manualDiscount));
 
             $printer->setJustification(Printer::JUSTIFY_LEFT);
             $printer->setEmphasis(true);
