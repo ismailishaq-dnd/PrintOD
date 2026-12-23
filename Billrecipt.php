@@ -1,5 +1,8 @@
 <?php
 
+ignore_user_abort(true);
+set_time_limit(60);
+
 require __DIR__.'/vendor/autoload.php';
 
 use Mike42\Escpos\EscposImage;
@@ -52,6 +55,12 @@ if ($order->payment->payment_method == 'card') {
 // print_r($order);
 // exit;
 foreach ($printers as $printerConfig) {
+    $printerIpKey = preg_replace('/[^0-9a-zA-Z_]/', '_', (string) ($printerConfig->ip ?? 'default'));
+    $lockFile = sys_get_temp_dir() . '/printod_lock_' . $printerIpKey . '.lock';
+    $lockFp = @fopen($lockFile, 'c+');
+    if ($lockFp) {
+        flock($lockFp, LOCK_EX);
+    }
 
     try {
 
@@ -69,6 +78,9 @@ foreach ($printers as $printerConfig) {
 
         // Loop through based on the countPrints
         for ($i = 0; $i < $countPrints; $i++) {
+            if ($i > 0) {
+                usleep(350000);
+            }
 
             /*
             |----------------------------------------------------------------------
@@ -78,7 +90,8 @@ foreach ($printers as $printerConfig) {
             $printer = new Printer(
                 new NetworkPrintConnector(
                     $printerConfig->ip,
-                    $printerConfig->port ?? 9100
+                    $printerConfig->port ?? 9100,
+                    3
                 )
             );
 
@@ -89,6 +102,7 @@ foreach ($printers as $printerConfig) {
 
             if (file_exists($logoPath)) {
                 $logo = EscposImage::load($logoPath, false);
+                $printer->feed(1);
                 $printer->setJustification(Printer::JUSTIFY_CENTER);
                 $printer->bitImage($logo);
             }
@@ -99,18 +113,32 @@ foreach ($printers as $printerConfig) {
             $printer->setJustification(Printer::JUSTIFY_CENTER);
             $printer->setEmphasis(true);
             $printer->setTextSize(2, 2);
-            $printer->text("ORDER RECEIPT\n");
+            $receiptHeading = "ORDER RECEIPT";
+            if (defined('IS_REFUND_RECEIPT') && IS_REFUND_RECEIPT) {
+                $receiptHeading = "REFUND RECEIPT";
+            } elseif ((defined('IS_PRE_BILL') && IS_PRE_BILL) || !empty($order->is_pre_bill) || (($order->receipt_type ?? '') === 'pre_bill') || (($order->bill_print_status ?? '') === 'pre')) {
+                $receiptHeading = "PRE-BILL";
+            }
+            $printer->text($receiptHeading . "\n");
             $printer->setTextSize(1, 1);
             $printer->setEmphasis(false);
-            $printer->text('SNTN: '.($order->branch->SNTN_number ? $order->branch->SNTN_number : 'SG566747-8')."\n");
+            $printer->text('SNTN: '.($order->branch->SNTN_number ? $order->branch->SNTN_number : 'XXXXXXXX-X')."\n");
             printLine($printer, '=');
 
             // printLine($printer);
 
             /* BRANCH */
-            $printer->text($order->branch->address."\n");
+            if (! empty($order->branch->name)) {
+                $printer->setEmphasis(true);
+                $printer->setTextSize(2, 1);
+                $printer->text(strtoupper($order->branch->name)."\n");
+                $printer->setTextSize(1, 1);
+                $printer->setEmphasis(false);
+                $printer->feed(1);
+            }
+            $printer->text(($order->branch->address ?? '')."\n");
             $printer->text('Ph: '.$order->branch->phone."\n");
-            printLine($printer);
+            printLine($printer);    
 
             /* QUEUE BOX */
             // $queue = $order->queue_number ?? 0;
@@ -156,6 +184,9 @@ foreach ($printers as $printerConfig) {
             $printer->text(sprintf("%-20s %27s\n", 'Cashier:', trim(($order->staff->first_name ?? '').' '.($order->staff->last_name ?? ''))));
             $printer->text(sprintf("%-20s %27s\n", 'Customer:', $order->customer_name ?? 'N/A'));
             $printer->text(sprintf("%-20s %27s\n", 'Order Type:', ucfirst($order->order_type ?? '')));
+            $pmLabel = ucfirst($order->payment->payment_method ?? ($order->payment_method ?? 'N/A'));
+            $chLabel = strtoupper($order->platform ?? ($order->channel ?? 'POS'));
+            $printer->text(sprintf("%-20s %27s\n", 'Payment Mode:', $pmLabel . ' / ' . $chLabel));
 
             /* ORDER NOTE */
             if (! empty($order->order_note)) {
@@ -222,7 +253,9 @@ foreach ($printers as $printerConfig) {
 
                         $dealSubtotal = $dealPrice; // override (not accumulate per item)
 
-                        $name = strtoupper($item->product_name).' ('.strtoupper($item->category_name).')';
+                        $catName = strtoupper($item->category_name ?? '');
+                        $showCat = (stripos($catName, 'hot') !== false || stripos($catName, 'iced') !== false);
+                        $name = strtoupper($item->product_name) . ($showCat ? ' (' . $catName . ')' : '');
 
                         // ITEM LINE (TREE - WRAP LONG NAMES ACROSS LINES)
                         $dealItemLines = explode("\n", wordwrap($name, 40, "\n", true));
@@ -318,7 +351,9 @@ foreach ($printers as $printerConfig) {
 
                         $normalSubtotal += $itemSubtotal;
 
-                        $name = strtoupper($item->product_name).' ('.strtoupper($item->category_name).')';
+                        $catName = strtoupper($item->category_name ?? '');
+                        $showCat = (stripos($catName, 'hot') !== false || stripos($catName, 'iced') !== false);
+                        $name = strtoupper($item->product_name) . ($showCat ? ' (' . $catName . ')' : '');
 
                         // MAIN LINE (WRAP LONG NAMES ACROSS LINES)
                         $itemLines = explode("\n", wordwrap($name, 27, "\n", true));
@@ -335,6 +370,26 @@ foreach ($printers as $printerConfig) {
                                 '',
                                 $itemLines[$lineIdx]
                             ));
+                        }
+
+                        /* =========================
+                           BOX SELECTIONS
+                        ========================= */
+                        if (! empty($item->box_selections)) {
+                            $boxItemsList = is_string($item->box_selections)
+                                ? json_decode($item->box_selections, true)
+                                : (array) $item->box_selections;
+
+                            if (! empty($boxItemsList)) {
+                                $printer->text("    [Box Items]:\n");
+                                foreach ($boxItemsList as $bItem) {
+                                    $bItem = (array) $bItem;
+                                    $bName = strtoupper($bItem['name'] ?? 'ITEM');
+                                    $bQty = (int) ($bItem['quantity'] ?? 1);
+                                    $bVariant = !empty($bItem['variant']) ? ' (' . strtoupper($bItem['variant']) . ')' : '';
+                                    $printer->text("      - {$bQty}x " . wordwrap($bName . $bVariant, 32, "\n        ") . "\n");
+                                }
+                            }
                         }
 
                         /* =========================
@@ -395,8 +450,10 @@ foreach ($printers as $printerConfig) {
             $discount = (float) ($order->discount ?? 0);
             $manualDiscount = (float) ($order->manual_discount ?? 0);
             $posCharges = (float) ($order->pos_charge ?? 0);
+            $platformCharges = (float) ($order->platform_charges ?? $order->platform_charge ?? 0);
             $deliveryOrders = (float) ($order->delivery_charges ?? $order->delivery_charge ?? 0);
-            $net = $order->final_amount ?? ($totalBeforeTax + $gst + $posCharges + $deliveryOrders - ($discount + $manualDiscount));
+            $tipAmount = (float) ($order->tip ?? 0);
+            $net = $order->final_amount ?? ($totalBeforeTax + $gst + $posCharges + $platformCharges + $deliveryOrders + $tipAmount - ($discount + $manualDiscount));
 
             $printer->setJustification(Printer::JUSTIFY_LEFT);
             $printer->setEmphasis(true);
@@ -405,17 +462,31 @@ foreach ($printers as $printerConfig) {
             $printer->setUnderline(false);
             $printer->setEmphasis(false);
 
-            $printer->text(sprintf("%-38s %9.2f\n", 'Items Subtotal:', $totalBeforeTax));
+            $printer->text(sprintf("%-38s %9.2f\n", 'Items Subtotal:', ($dealSubtotal + $normalSubtotal)));
             $printer->text(sprintf("%-38s %9.2f\n", 'Addons Total:', $addonTotal));
             $printer->text(sprintf("%-38s %9.2f\n", 'SST ('.($order->tax_percent ?? 0).'%):', $gst));
             if ($posCharges > 0) {
                 $printer->text(sprintf("%-38s %9.2f\n", 'POS Charges:', $posCharges));
             }
+            if ($platformCharges > 0) {
+                $printer->text(sprintf("%-38s %9.2f\n", 'Platform Charges:', $platformCharges));
+            }
             if ($deliveryOrders > 0) {
                 $printer->text(sprintf("%-38s %9.2f\n", 'Delivery Charges:', $deliveryOrders));
             }
+            if ($tipAmount > 0) {
+                $printer->text(sprintf("%-38s %9.2f\n", 'Tip:', $tipAmount));
+            }
             if ($discount > 0) {
-                $printer->text(sprintf("%-38s %9.2f\n", 'Coupon Discount('.$order->discount_percent.'):', $discount));
+                $discountKind = $order->discount_kind ?? 'coupon';
+                $couponLabel = $discountKind === 'promotion'
+                    ? 'Promo Discount'
+                    : ($discountKind === 'other' ? 'Order Discount' : 'Coupon Discount');
+                $discountPercent = (string) ($order->discount_percent ?? '');
+                if ($discountPercent !== '' && substr($discountPercent, -1) === '%') {
+                    $couponLabel .= ' ('.$discountPercent.')';
+                }
+                $printer->text(sprintf("%-38s %9.2f\n", $couponLabel.':', $discount));
             }
             if (!empty($order->coupon_code)) {
                 $printer->text(sprintf("%-38s %9s\n", 'Coupon Code ( '.($order->coupon_code ?? '').' ):', ''));
@@ -435,12 +506,6 @@ foreach ($printers as $printerConfig) {
 
             /* PAYMENT */
             $printer->feed();
-            $printer->setJustification(Printer::JUSTIFY_LEFT);
-            $printer->setEmphasis(true);
-            $printer->text(
-                sprintf("%-38s %9s\n", 'Payment Mode:', ucfirst($order->payment->payment_method ?? 'N/A'))
-            );
-            $printer->setEmphasis(false);
             printLine($printer);
 
             /* SRB POS + QR SECTION */
@@ -496,15 +561,19 @@ foreach ($printers as $printerConfig) {
 
         }
 
-    } catch (Exception $e) {
-        echo json_encode(['status' => false, 'message' => $e->getMessage()]);
-        exit;
-    }
-    if ($totalPrints === $totalPrinters) {
-        if ($redirectUrl === null || $redirectUrl === '') {
-            echo '<script>window.close();</script>';
-            exit;
+    } catch (Throwable $e) {
+        error_log('Billrecipt print error: ' . $e->getMessage());
+        continue;
+    } finally {
+        usleep(250000);
+        if (!empty($lockFp)) {
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
         }
     }
+}
 
+if ($redirectUrl === null || $redirectUrl === '') {
+    echo '<script>window.close();</script>';
+    exit;
 }

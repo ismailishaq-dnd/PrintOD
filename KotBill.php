@@ -1,4 +1,6 @@
 <?php
+ignore_user_abort(true);
+set_time_limit(60);
 require __DIR__ . '/vendor/autoload.php';
 
 use Mike42\Escpos\Printer;
@@ -8,10 +10,21 @@ use Mike42\Escpos\PrintConnectors\NetworkPrintConnector;
    HELPER FUNCTIONS
 ======================== */
 
-function initPrinter($ip, $port = 9100)
+function initPrinter($ip, $port = 9100, $maxRetries = 5)
 {
-    $connector = new NetworkPrintConnector($ip, $port);
-    return new Printer($connector);
+    $lastException = null;
+    for ($attempt = 1; $attempt <= $maxRetries; $attempt++) {
+        try {
+            $connector = new NetworkPrintConnector($ip, $port, 3);
+            return new Printer($connector);
+        } catch (Throwable $e) {
+            $lastException = $e;
+            if ($attempt < $maxRetries) {
+                usleep(500000);
+            }
+        }
+    }
+    throw $lastException;
 }
 
 function line(Printer $printer, $char = '-', $len = 40)
@@ -35,6 +48,7 @@ $redirectUrl = "";
    LOOP STATIONS
 ======================== */
 
+$lastIp = null;
 foreach ($stationsData as $stationData) {
 
     if (empty($stationData->station) || !is_object($stationData->station)) {
@@ -44,7 +58,21 @@ foreach ($stationsData as $stationData) {
     $station = $stationData->station;
     $order   = $stationData->order;
     $items   = $stationData->items;
-    $ip      = $stationData->ip;
+    $ip      = trim((string) ($stationData->ip ?? ($station->ip ?? '')));
+
+    if ($ip === '') {
+        continue;
+    }
+
+    if ($lastIp !== null && $lastIp === $ip) {
+        usleep(350000);
+    }
+
+    $lockFile = sys_get_temp_dir() . '/printod_lock_' . preg_replace('/[^0-9a-zA-Z_]/', '_', $ip) . '.lock';
+    $lockFp = @fopen($lockFile, 'c+');
+    if ($lockFp) {
+        flock($lockFp, LOCK_EX);
+    }
 
     try {
 
@@ -78,11 +106,12 @@ foreach ($stationsData as $stationData) {
         $printer->text('Type   : ' . strtoupper($order->order_type_label ?? 'TAKE AWAY') . "\n");
 
         /* ORDER NOTE */
-        if (!empty($order->note)) {
+        $orderNote = trim((string) ($order->note ?? $order->order_note ?? ''));
+        if ($orderNote !== '') {
             $printer->setEmphasis(true);
             $printer->text("Order Note:\n");
             $printer->setEmphasis(false);
-            $printer->text(wordwrap($order->note, 38, "\n") . "\n");
+            $printer->text(wordwrap($orderNote, 38, "\n") . "\n");
         }
 
         line($printer);
@@ -104,9 +133,15 @@ foreach ($stationsData as $stationData) {
             $qty  = $item->quantity ?? 1;
             $size = strtoupper($item->product_variant->sizes->name ?? '-');
 
+            $kotLines = explode("\n", wordwrap($name, 22, "\n", true));
             $printer->text(
-                sprintf("%-4s %-24s %-8s\n", $qty, substr($name, 0, 24), $size)
+                sprintf("%-3s %-22s %-8s\n", $qty, $kotLines[0], $size)
             );
+            for ($kIdx = 1; $kIdx < count($kotLines); $kIdx++) {
+                $printer->text(
+                    sprintf("%-3s %-22s\n", '', $kotLines[$kIdx])
+                );
+            }
 
             /* BOX SELECTIONS */
             if (!empty($item->box_selections)) {
@@ -149,9 +184,17 @@ foreach ($stationsData as $stationData) {
         $printer->feed(1);
         $printer->cut();
         $printer->close();
+        $lastIp = $ip;
 
-    } catch (Exception $e) {
-        die("❌ Print Error: " . $e->getMessage());
+    } catch (Throwable $e) {
+        error_log("KotBill print error ({$ip}): " . $e->getMessage());
+        continue;
+    } finally {
+        usleep(250000);
+        if (!empty($lockFp)) {
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
+        }
     }
 }
 
