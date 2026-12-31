@@ -171,6 +171,10 @@ foreach ($printers as $pInfo) {
 
         printRow($printer, "Gross Sales:", number_format((float)($report->financials->gross_sales ?? 0), 2));
         printRow($printer, "(-) Discount (Less):", "(" . number_format((float)($report->financials->total_discount ?? 0), 2) . ")");
+        $manualDisc = (float)($report->financials->manual_discount ?? 0);
+        $otherDisc = (float)($report->financials->other_discount ?? max(0, (float)($report->financials->total_discount ?? 0) - $manualDisc));
+        printRow($printer, "  Manual Discount:", number_format($manualDisc, 2));
+        printRow($printer, "  Other Discount:", number_format($otherDisc, 2));
         printLine($printer, '.');
         $printer->setEmphasis(true);
         printRow($printer, "Net Sales:", number_format((float)($report->financials->net_sales ?? 0), 2));
