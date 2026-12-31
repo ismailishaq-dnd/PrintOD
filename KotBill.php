@@ -87,8 +87,10 @@ foreach ($stationsData as $stationData) {
         $printer->text("STATION: {$stationName}\n");
 
         $queue = $order->queue_number ?? '';
-        if (!empty($queue)) {
-            $printer->text("{$queue}\n");
+        $tableNo = trim((string) ($order->table_number ?? $order->floor_table->table_number ?? $order->floorTable->table_number ?? ''));
+        if (!empty($queue) || $tableNo !== '') {
+            $headerLine = trim(($queue !== '' ? $queue : '') . ($tableNo !== '' ? ($queue !== '' ? ' | ' : '') . 'Table: ' . $tableNo : ''));
+            $printer->text("{$headerLine}\n");
         }
 
         $printer->setTextSize(1, 1);
@@ -104,6 +106,10 @@ foreach ($stationsData as $stationData) {
         $cashier = trim(($order->staff->first_name ?? '') . ' ' . ($order->staff->last_name ?? ''));
         $printer->text('Cashier: ' . ($cashier ?: 'N/A') . "\n");
         $printer->text('Type   : ' . strtoupper($order->order_type_label ?? 'TAKE AWAY') . "\n");
+        $tableNo = trim((string) ($order->table_number ?? $order->floor_table->table_number ?? $order->floorTable->table_number ?? ''));
+        if ($tableNo !== '') {
+            $printer->text('Table  : ' . $tableNo . "\n");
+        }
 
         /* ORDER NOTE */
         $orderNote = trim((string) ($order->note ?? $order->order_note ?? ''));
